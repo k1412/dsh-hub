@@ -17,12 +17,11 @@ permissions:
   id-token: write
 
 env:
-  NODE_VERSION: '22.22.1'
-  DSH_TELEMETRY_DISABLED: '1'
+  NODE_VERSION: '24'
 
 jobs:
   release:
-    name: Verify and publish Hub release
+    name: Verify and publish Hub container release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -30,9 +29,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ inputs.release_tag || github.ref }}
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.7.0
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -45,20 +42,10 @@ jobs:
             *) echo "release tag must start with hub-v" >&2; exit 1 ;;
           esac
           release_version="${release_tag#hub-v}"
-          package_version="$(node -p "require('./package.json').version")"
+          package_version="$(node -p "JSON.parse(require('node:fs').readFileSync('./package.json','utf8')).version")"
           test "$release_version" = "$package_version"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run hub:typecheck
-      - run: pnpm run hub:lint
-      - run: pnpm run hub:test
-      - run: pnpm run hub:web:build
-      - run: pnpm run docs:check
-      - run: pnpm run repo:check
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm run hub:web:csp:verify
-      - run: pnpm run hub:server:verify
-      - run: pnpm run hub:release:pack
-      - run: pnpm run hub:release:verify
+      - run: pnpm run check
       - name: Publish Linux AMD64 container
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -68,13 +55,10 @@ jobs:
           revision="$(git rev-parse HEAD)"
           short_revision="$(git rev-parse --short=7 HEAD)"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
-          # GitHub's default docker driver cannot emit OCI attestations. Use an
-          # isolated BuildKit container so SBOM and provenance remain attached
-          # to the published multi-manifest image.
           docker buildx create --name hub-release --driver docker-container --use
           docker buildx inspect --bootstrap
           docker buildx build \
-            --file deploy/hub/Dockerfile \
+            --file deploy/Dockerfile \
             --platform linux/amd64 \
             --tag "ghcr.io/k1412/dsh-hub:${release_version}" \
             --tag ghcr.io/k1412/dsh-hub:latest \
@@ -91,8 +75,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           release_tag="${{ inputs.release_tag || github.ref_name }}"
-          if gh release view "$release_tag" >/dev/null 2>&1; then
-            gh release upload "$release_tag" dist/hub-release/* --clobber
-          else
-            gh release create "$release_tag" dist/hub-release/* --generate-notes --verify-tag
+          if ! gh release view "$release_tag" >/dev/null 2>&1; then
+            gh release create "$release_tag" --generate-notes --verify-tag
           fi

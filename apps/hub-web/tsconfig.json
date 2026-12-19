@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.base.client.json",
-  "compilerOptions": {
-    "rootDir": "src",
-    "outDir": "lib/types"
-  },
-  "include": ["src/setup.ts", "src/target-bridge.ts"],
-  "references": []
-}

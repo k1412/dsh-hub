@@ -2,7 +2,7 @@ name: Hub CI
 
 on:
   push:
-    branches: [master, feat/minimal-node-gateway, experiment/session-directory]
+    branches: [master, feat/thin-tailscale-hub]
   pull_request:
   workflow_dispatch:
 
@@ -14,11 +14,10 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: '22.22.1'
-  DSH_TELEMETRY_DISABLED: '1'
+  NODE_VERSION: '24'
 
 jobs:
-  core:
+  check:
     name: Hub / ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -29,249 +28,44 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.7.0
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run typecheck
-      - run: pnpm run lint
-      - run: pnpm run test
-      - run: pnpm run hub:web:build
-      - run: pnpm run hub:server:verify
-      - run: pnpm run hub:release:pack
-      - run: pnpm run hub:release:verify
-
-  multi-node:
-    name: Hub / simultaneous multi-node
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.7.0
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Run two independent nodes concurrently
-        run: pnpm exec vitest run packages/hub/hub-server/tests/multi-node.integration.spec.ts
-
-  performance:
-    name: Hub / performance budgets
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.7.0
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Gate eight-node control and Fleet reads on tmpfs
-        # Keep production WAL/FULL semantics while isolating the software budget
-        # from hosted-runner disk flush stalls. Measure disk separately below.
-        env:
-          TMPDIR: /dev/shm
-          DSH_HUB_BENCHMARK_JSON: .artifacts/performance.json
-        run: |
-          test "$(stat -f -c %T "$TMPDIR")" = tmpfs
-          pnpm run performance
-      - name: Record hosted-runner disk latency without a hardware SLO
-        if: ${{ !cancelled() }}
-        env:
-          TMPDIR: ${{ runner.temp }}
-          DSH_HUB_BENCHMARK_ENFORCE_BUDGETS: '0'
-          DSH_HUB_BENCHMARK_JSON: .artifacts/performance-disk.json
-        run: |
-          test "$(stat -f -c %T "$TMPDIR")" != tmpfs
-          pnpm run performance
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: hub-performance
-          path: |
-            .artifacts/performance.json
-            .artifacts/performance-disk.json
-          include-hidden-files: true
-          if-no-files-found: error
-
-  web-regression:
-    name: Hub / reviewed Web desktop and mobile
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.7.0
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm run hub:web:build
-      - name: Verify desktop/mobile interactions and record UI timings
-        run: DSH_HUB_UI_BENCHMARK_JSON=.artifacts/ui-performance.json pnpm run hub:web:csp:verify
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: hub-ui-performance
-          path: .artifacts/ui-performance.json
-      - name: Verify Hub UI components and target switching
-        run: pnpm exec vitest run packages/hub/hub-client-ui/tests apps/hub-web/tests
-
-  windows:
-    name: Hub / Windows installer and client
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.7.0
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Parse Windows node installer
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path 'deploy/node/install-node.ps1'),
-            [ref]$tokens,
-            [ref]$errors
-          ) | Out-Null
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.Message }
-            exit 1
-          }
-      - name: Run portable protocol and browser-client regressions
-        run: pnpm exec vitest run packages/hub/hub-protocol/tests packages/hub/hub-capabilities/tests packages/hub/hub-client-ui/tests apps/hub-web/tests
-      - run: pnpm run hub:web:build
-
-  documentation:
-    name: Hub / public documentation and repository boundary
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.7.0
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run docs:check
-      - run: pnpm run repo:check
+      - run: pnpm run check
 
   container:
-    name: Hub / linux-amd64 container
+    name: Hub / container build & smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: deploy/hub/Dockerfile
-          platforms: linux/amd64
-          push: false
-          load: true
-          tags: dsh-hub:ci
-          cache-from: type=gha,scope=hub-ci
-          cache-to: type=gha,mode=max,scope=hub-ci
-      - name: Start hardened image and verify health plus origin isolation
+      - name: Build production Docker image
+        run: docker build -f deploy/Dockerfile -t dsh-hub-thin:ci .
+      - name: Verify container /healthz origin guard
         run: |
-          docker volume create dsh-hub-ci-state
-          docker run --detach --name dsh-hub-ci \
-            --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
-            --volume dsh-hub-ci-state:/var/lib/dsh-hub \
-            --publish 127.0.0.1:18080:8080 \
-            --env DSH_HUB_OPERATOR_EMAILS=operator@example.com \
-            --env DSH_HUB_CF_TEAM_DOMAIN=example.cloudflareaccess.com \
-            --env DSH_HUB_CF_AUDIENCE=ci-audience \
-            --env DSH_HUB_ORIGIN_SECRET=ci-private-origin-secret-at-least-32-chars \
-            --env DSH_HUB_PUBLIC_ORIGIN=https://hub.example.com \
-            dsh-hub:ci
-          for attempt in $(seq 1 30); do
-            status=$(docker inspect --format '{{.State.Health.Status}}' dsh-hub-ci)
-            if [ "$status" = healthy ]; then break; fi
-            if [ "$status" = unhealthy ]; then docker logs dsh-hub-ci; exit 1; fi
-            sleep 1
+          SECRET="ci-origin-secret-0123456789abcdef0123456789abcdef"
+          docker run -d --name dsh-hub-ci \
+            -p 127.0.0.1:18080:12019 \
+            -e PORT=12019 \
+            -e DSH_HUB_HOST=0.0.0.0 \
+            -e DSH_HUB_PUBLIC_URL=https://hub.example.com \
+            -e DSH_HUB_CF_TEAM_DOMAIN=example.cloudflareaccess.com \
+            -e DSH_HUB_CF_AUDIENCE=ci-audience \
+            -e DSH_HUB_OPERATOR_EMAILS=operator@example.com \
+            -e DSH_HUB_ORIGIN_SECRET="$SECRET" \
+            -e DSH_HUB_NODES_JSON='{"nodes":[{"id":"home","name":"Home","upstream":"http://100.64.0.10:3081"}]}' \
+            dsh-hub-thin:ci
+          trap 'docker rm -f dsh-hub-ci >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 20); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -H "x-dsh-origin-secret: $SECRET" http://127.0.0.1:18080/healthz || true)"
+            if [ "$code" = "200" ]; then
+              break
+            fi
+            sleep 0.5
           done
-          test "$(docker inspect --format '{{.State.Health.Status}}' dsh-hub-ci)" = healthy
-          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18080/healthz)" = 404
-          test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
-            --header 'x-dsh-origin-secret: ci-private-origin-secret-at-least-32-chars' \
-            http://127.0.0.1:18080/healthz)" = 200
-          test "$(docker inspect --format '{{.Config.User}}' dsh-hub-ci)" = 10001:10001
-      - name: Print container diagnostics on failure
-        if: failure()
-        run: docker logs dsh-hub-ci || true
-      - name: Stop container fixture
-        if: always()
-        run: |
-          docker rm --force dsh-hub-ci || true
-          docker volume rm dsh-hub-ci-state || true
-
-  native-gateway:
-    name: Gateway / native nodes, browser, latency and recovery
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.7.0
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium webkit
-      - name: Install verified upstream contract fixture
-        run: npm install --prefix "$RUNNER_TEMP/dsh-native" --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.2.1-rc.2
-      - name: Native transport and two-node server tests
-        env:
-          DSH_NATIVE_ROOT: ${{ runner.temp }}/dsh-native
-          GATEWAY_BROWSER_TEST: '1'
-        run: pnpm run gateway:test
-      - run: pnpm run gateway:build
-      - name: Desktop and mobile, latency, disconnect and restart
-        env:
-          DSH_NATIVE_ROOT: ${{ runner.temp }}/dsh-native
-        run: pnpm run gateway:browser
-      - name: Complete installed native UI on Chromium and WebKit
-        env:
-          DSH_NATIVE_ROOT: ${{ runner.temp }}/dsh-native
-        run: |
-          DSH_NATIVE_BROWSER=chromium DSH_NATIVE_ARTIFACTS=.artifacts/gateway-native-chromium pnpm exec tsx packages/hub/gateway-node/tests/native-runtime-smoke.mts
-          DSH_NATIVE_BROWSER=webkit DSH_NATIVE_ARTIFACTS=.artifacts/gateway-native-webkit pnpm exec tsx packages/hub/gateway-node/tests/native-runtime-smoke.mts
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: native-gateway-validation
-          path: .artifacts/gateway*
-          if-no-files-found: warn
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/healthz)" = "403"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "x-dsh-origin-secret: $SECRET" http://127.0.0.1:18080/healthz)" = "200"

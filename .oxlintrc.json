@@ -18,13 +18,11 @@
   "ignorePatterns": [
     "**/lib/**",
     "**/dist/**",
-    "**/node_modules/**",
-    "third_party/**",
-    "scripts/client-bundle.ts"
+    "**/node_modules/**"
   ],
   "overrides": [
     {
-      "files": ["packages/hub/**/*.{ts,tsx}", "apps/hub-web/**/*.{ts,tsx}"],
+      "files": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.mjs"],
       "rules": {
         "no-var": "error",
         "prefer-const": "error",
@@ -43,7 +41,7 @@
       "plugins": ["typescript"]
     },
     {
-      "files": ["packages/hub/*/tests/**/*.{ts,tsx}", "apps/hub-web/tests/**/*.ts"],
+      "files": ["tests/**/*.ts"],
       "rules": {
         "typescript/no-non-null-assertion": "off"
       },

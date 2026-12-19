@@ -1,9 +1,0 @@
-{
-  "name": "@k1412/dsh-hub-web",
-  "version": "1.0.4",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "@k1412/dsh-hub-client-ui": "workspace:^"
-  }
-}

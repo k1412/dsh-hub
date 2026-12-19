@@ -101,7 +101,7 @@ VPS 的反向代理通过 Tailscale 或 WireGuard 私网地址访问 NAS Hub。N
 
 ## 3. 启动 Hub
 
-将 [`deploy/hub/compose.yaml`](../../deploy/hub/compose.yaml)和 [`.env.example`](../../deploy/hub/.env.example)复制到部署目录，把 `.env.example` 重命名为 `.env`，并填写所有必需值。Origin Secret 必须独立生成，不能复用任何 Cloudflare 凭据。
+将（v1 控制平面时代的）`deploy/hub/compose.yaml` 和 `deploy/hub/.env.example` 复制到部署目录，把 `.env.example` 重命名为 `.env`，并填写所有必需值。Origin Secret 必须独立生成，不能复用任何 Cloudflare 凭据。
 
 ```sh
 chmod 600 .env

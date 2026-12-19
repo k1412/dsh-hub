@@ -1,88 +1,109 @@
-# DSH Hub Gateway
+# DSH Hub (Ultra-Thin Tailscale Edition)
 
 English | [中文](README.md)
 
-[![Gateway branch CI](https://github.com/k1412/dsh-hub/actions/workflows/hub-ci.yml/badge.svg?branch=feat%2Fminimal-node-gateway)](https://github.com/k1412/dsh-hub/actions?query=branch%3Afeat%2Fminimal-node-gateway)
 [![License](https://img.shields.io/github/license/k1412/dsh-hub)](LICENSE)
 
-**One node list opens the DSH already running on each machine.**
+**A minimal, zero-database, zero-node-plugin public Tailscale gateway for DeepSeek Harness.**
 
-Nodes on computers, NAS devices or servers connect outbound to Hub. Opening a node uses its installed official frontend, plugins and existing Runtime. No local Web port is exposed, and remote access starts no second DSH instance.
+`dsh-hub` runs as a single-package Node.js service on a host inside your Tailnet and performs exactly three jobs:
 
-This branch provides the initial Gateway. Session aggregation, node operations management and node-to-node control belong to separate experiments, outside this version.
+1. **Perimeter Authentication**: Enforces the origin protection secret (default `x-dsh-origin-secret`) first on every HTTP and WebSocket request (including `/healthz`), followed by Cloudflare Access JWT verification (`Cf-Access-Jwt-Assertion` + operator email allowlist).
+2. **Root Navigation Portal (`https://hub.example.com`)**: Concurrently probes statically configured Tailscale node addresses for reachability, HTTP status, and RTT latency, linking each node to its own origin (`https://<node>.hub.example.com`). Unreachable nodes return a self-contained offline HTML page (`503`) without leaking upstream Tailscale IPs or ports.
+3. **Subdomain Reverse Proxy (`https://<node>.hub.example.com`)**: Streams HTTP requests and responses (including SSE and `100-continue`) plus raw WebSocket upgrades (`/api/remote.mux`, etc.) while preserving external `Host` and `Origin` so upstream `dsh 0.3.0-rc.4 --trusted-host` validation passes natively.
 
-## Three layers of responsibility
+> Built for an individual or single trusted operator. Each node runs unmodified official `dsh web` with zero Cordis gateway plugins, custom outbound tunnels, or SQLite pairing databases.
 
-| Layer | Responsibility | Data and authority |
+## Architecture
+
+| Layer | Responsibility | Boundary |
 | --- | --- | --- |
-| Hub | Login, node list, invitations, revocation and network settings; authenticated forwarding | Stores identities, invitations and operator sessions, not model credentials, history or project indexes |
-| Network | Tailscale or Tailcat carries outbound node connections | Both tools ship in the Hub image; overlay access does not replace Hub pairing authentication |
-| Node | Official frontend, plugins, APIs, models, sessions and files | All use the same existing Runtime; each node has a separate browser origin |
+| Edge Proxy / Cloudflare Tunnel | Terminates TLS, enforces Access login, injects origin secret header | Communicates with Hub using `DSH_HUB_ORIGIN_SECRET` to prevent direct origin bypass |
+| `dsh-hub` (Single Package) | Origin secret + CF Access verification, bounded node probing, portal & HTTP/WS proxy | Static `nodes.yaml` with throttled `mtime+size` hot-reload; zero database or credential storage |
+| Node (`dsh 0.3.0-rc.4`) | Official `dsh web` owning sessions, models, pairing approval, and signed auth cookies | Binds directly to its Tailscale IP and trusts its subdomain via `--trusted-host` |
 
-For an individual or one trusted operator. Login grants the Runtime's full authority, including files and terminals; this is not a service with separate permissions for multiple users.
+## Quick Start
 
-## Quick start
+### 1. Configure Each Node (Native `dsh 0.3.0-rc.4`)
 
-### 1. Deploy Hub
-
-This Compose application **builds from source**. It does not depend on publicly published Gateway npm packages or container images.
-
-Prepare configuration from the repository root:
+With zero gateway plugins installed, bind `dsh web` directly to the node's Tailscale IP and allow its public subdomain:
 
 ```sh
-cp deploy/gateway/.env.example deploy/gateway/.env
-chmod 600 deploy/gateway/.env
+dsh web --no-open \
+  --host 100.64.0.10 \
+  --port 3081 \
+  --public-url https://home.hub.example.com/ \
+  --trusted-host home.hub.example.com
 ```
 
-Edit `deploy/gateway/.env`:
+In a systemd user unit, configure `After=network-online.target` and `Restart=on-failure` so `dsh web` starts reliably once Tailscale is up.
 
-- Set `DSH_GATEWAY_PUBLIC_URL` and choose an unused browser port.
-- Choose a standalone password of at least 16 characters or complete Cloudflare Access settings. Access mode has no password bypass.
-- Configure the management hostname, per-node subdomains, HTTPS certificates and reverse proxy.
-- If Access protects management, provide a `DSH_GATEWAY_DOWNLOAD_URL` reachable by command-line installers.
+### 2. Prepare Node Inventory and Environment
+
+Copy the public templates and edit them for your Tailnet:
 
 ```sh
-docker compose --env-file deploy/gateway/.env \
-  -p dsh-gateway-v2 -f deploy/gateway/compose.yaml up -d --build
+cp deploy/nodes.example.yaml deploy/nodes.yaml
+cp deploy/.env.example deploy/.env
+chmod 600 deploy/.env
 ```
 
-The browser port publishes only on host loopback by default. **Never publish private agent port `8081`.** Use a separate application and state volume, preserving existing services. See the [design](docs/hub/gateway-design.md) for deployment boundaries.
+Edit `deploy/nodes.yaml` (hot-reloaded automatically on `mtime` / `size` changes, invalidating the probe cache):
 
-### 2. Invite a node
+```yaml
+nodes:
+  - id: home
+    name: Home Workstation
+    description: Desktop DSH node over Tailscale
+    upstream: http://100.64.0.10:3081
+    probePath: /
+```
 
-Prepare networking in Hub's Connection settings, then select Add node:
+Edit `deploy/.env`:
 
-- **Tailscale:** suits an existing tailnet; Hub supports managed login configuration.
-- **Tailcat:** pairs over an encrypted connection without an account, with relay fallback when direct connectivity is unavailable.
+- `DSH_HUB_PUBLIC_URL`: Root portal origin (for example `https://hub.example.com`).
+- `DSH_HUB_CF_TEAM_DOMAIN`, `DSH_HUB_CF_AUDIENCE`, `DSH_HUB_OPERATOR_EMAILS`: Cloudflare Access application settings and email allowlist (fail-closed at startup if incomplete or missing).
+- `DSH_HUB_ORIGIN_SECRET`: Random secret (>= 32 non-whitespace characters) injected by your edge proxy / Cloudflare Tunnel into `DSH_HUB_ORIGIN_SECRET_HEADER` (default `x-dsh-origin-secret`). Alternatively, provide these fields via a JSON file at `DSH_HUB_AUTH_FILE`.
 
-Run the invitation command as the existing DSH user. A logged-in local Tailscale client is reused without another download or login; private network archives are checksum-verified and cached for repeat installations. The installer verifies downloads, installs into the original profile and preserves pairing. Reinstallation does not start a conflicting process with the active Tailcat identity.
+### 3. Deploy with Docker Compose (Default Port `12019`)
 
-### 3. Open native DSH
+```sh
+docker compose --env-file deploy/.env -f deploy/compose.yaml up -d --build
+```
 
-Once the node is online, select Open DSH, choose a workspace and continue its native session. Models, history and files remain owned by that node's Runtime.
+Key defaults in `deploy/compose.yaml`:
 
-Initial installation has activated through HMR in testing. **Successful plugin installation does not mean running code has updated:** official rc2 updates can hit a nested HMR transaction limit, requiring a controlled reload of the existing Runtime after checking active work. Never start a second Runtime.
+- `network_mode: host`: Lets the container reach Tailscale node IPs directly over the host Tailnet.
+- Listens on `127.0.0.1:12019` by default (override with `DSH_HUB_HOST` / `DSH_HUB_PORT`).
+- Runs as non-root `10001:10001` with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `tmpfs: /tmp`, and `./nodes.yaml:/app/nodes.yaml:ro`.
+- Built-in `HEALTHCHECK` reads `DSH_HUB_ORIGIN_SECRET` (or `DSH_HUB_AUTH_FILE`), respects `DSH_HUB_ORIGIN_SECRET_HEADER`, and probes `127.0.0.1` when `DSH_HUB_HOST` is wildcard/unset.
 
-## Verified behavior and current limits
+### 4. Local Development and Verification
 
-- Two real nodes are online through Tailscale/Tailcat; native workspace, Full access, model menus and Chromium/WebKit phone interaction passed.
-- One real-model reply and refreshed history per node passed; 65,537-byte native upload/download SHA-256 integrity and cross-node ownership checks passed.
-- Complete installed rc2, 63 official plugins, packaged installation, actual Tailcat reinstallation and plugin-event SSE have test evidence.
-- JS/CSS uses streaming gzip. Only exact-version URLs declared immutable by their native owner permit private browser caching. APIs, history and files remain no-store; Hub has no shared cache.
-- Latest completed Chromium loading measurements passed 4/4: Node A cold/warm 15.71/3.89 seconds, Node B 14.26/7.00 seconds, one of each per node. Earlier slow loads and a 150-second cold-entry timeout remain recorded; these small samples establish neither acceptable performance nor an SLA. See [staged acceptance evidence](docs/hub/gateway-design.md#10-current-implementation-and-acceptance-evidence).
-- Open in App is a local desktop feature and is unsupported remotely; its 404 must not become a “zero network errors” claim.
+Requires Node.js 22.19+ or 24+ and `pnpm`:
 
-## Versions and compatibility
+```sh
+pnpm install --frozen-lockfile
+pnpm run check
+```
 
-| Component | This version's boundary |
-| --- | --- |
-| Gateway | `2.0.0-alpha.1`; use the source revision and matching evidence, not the shared version string, to identify verified changes |
-| DSH | Installer admits `0.1.7-rc.2`; frontend and plugins come from that node's matching Runtime |
-| Network tools | Tailscale `1.102.4`, Tailcat `0.7.0`; automatic installation covers Linux amd64/arm64, macOS requires the selected tool installed, and the shell does not support Windows |
+`pnpm run check` sequentially runs `typecheck`, `lint`, `test`, `build`, `docs:check`, and `repo:check`.
 
-## Documentation and legacy maintenance
+To run the real `dsh 0.3.0-rc.4` end-to-end test suite against a live node:
 
-- [Gateway architecture, endpoints, authentication, updates/rollback and acceptance](docs/hub/gateway-design.md)
-- Separate experiments: [session directory](https://github.com/k1412/dsh-hub/tree/experiment/session-directory) aggregates entry points and opens sessions in native DSH; [node management and control](https://github.com/k1412/dsh-hub/tree/experiment/node-control) adds updates, plugin management and expiring directional task grants. Neither is enabled by default in this version.
-- [Source-build configuration template](deploy/gateway/.env.example) · [Compose](deploy/gateway/compose.yaml) · [Security reporting](SECURITY.md)
-- **Legacy v1 maintenance only:** [old documentation index](docs/hub/index.md), [old console](docs/hub/console.md), [old deployment](docs/hub/deployment.md), [old workbench screenshot](docs/assets/overview.png). Its aggregation and model sync are not features of this branch's Gateway.
+```sh
+DSH_REAL_NODE_URL=http://100.64.0.10:3081 DSH_REAL_NODE_ID=home \
+  pnpm exec vitest run tests/real-dsh.spec.ts
+```
+
+Build the container image locally:
+
+```sh
+docker build -f deploy/Dockerfile -t dsh-hub-thin:local .
+```
+
+## Files and Documentation
+
+- [Compose file](deploy/compose.yaml) · [Dockerfile](deploy/Dockerfile) · [Env template](deploy/.env.example) · [Nodes template](deploy/nodes.example.yaml)
+- [Security policy](SECURITY.en.md) · [Contributing](CONTRIBUTING.en.md)
+- **Archived v1/v2 documentation:** [Legacy docs index](docs/hub/index.md) (covers the retired multi-package control plane and plugin-based Gateway).

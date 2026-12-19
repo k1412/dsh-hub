@@ -1,0 +1,25 @@
+services:
+  dsh-hub:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: dsh-hub-thin:local
+    restart: unless-stopped
+    network_mode: host
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: ${DSH_HUB_PORT:-12019}
+      DSH_HUB_HOST: ${DSH_HUB_HOST:-127.0.0.1}
+      DSH_HUB_CONFIG: /app/nodes.yaml
+    volumes:
+      - ./nodes.yaml:/app/nodes.yaml:ro

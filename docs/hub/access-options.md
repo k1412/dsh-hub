@@ -24,9 +24,9 @@ The three scripts follow that workflow:
 
 | Script | Run it on | What it does |
 |---|---|---|
-| [`enroll-client.sh`](../../deploy/tailcat/enroll-client.sh) | Operator computer | Saves a client identity and prints the public key for the Hub administrator |
-| [`serve-hub.sh`](../../deploy/tailcat/serve-hub.sh) | Hub host | Serves one local TCP port through Tailcat, allowing only the configured client public key |
-| [`connect-hub.sh`](../../deploy/tailcat/connect-hub.sh) | Operator computer | Uses the saved client key to forward the remote port onto local `127.0.0.1` |
+| `deploy/tailcat/enroll-client.sh` | Operator computer | Saves a client identity and prints the public key for the Hub administrator |
+| `deploy/tailcat/serve-hub.sh` | Hub host | Serves one local TCP port through Tailcat, allowing only the configured client public key |
+| `deploy/tailcat/connect-hub.sh` | Operator computer | Uses the saved client key to forward the remote port onto local `127.0.0.1` |
 
 For Docker, publish the container port on the NAS host's loopback interface and run Tailcat on the host. The container needs no VPN client, TUN access, or additional privileges. DSH nodes continue using their existing Node Agent connections.
 

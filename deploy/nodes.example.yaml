@@ -1,0 +1,14 @@
+# Static Tailscale node directory for Tier 1 ultra-thin dsh-hub.
+# Copy to deploy/nodes.yaml (hot-reloaded automatically on mtime/size changes).
+nodes:
+  - id: home
+    name: Home Workstation
+    description: Desktop DSH node over Tailscale
+    upstream: http://100.64.0.10:3081
+    probePath: /
+
+  - id: nas
+    name: NAS Server
+    description: Storage host DSH node over Tailscale
+    upstream: http://100.64.0.20:3081
+    probePath: /

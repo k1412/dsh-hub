@@ -1,9 +1,0 @@
-# Adds the transport-independent Hub Connector to an existing DSH profile.
-# The local Web and desktop surfaces remain unchanged because this row consumes
-# the same apiProxy service and does not provide a Web server or client bundle.
-
-- insert:
-    - id: hub-connector
-      # The loader resolves package names from the active DSH profile. A
-      # relative node_modules path is rebased under the bundle in DSH 0.1.7.
-      name: '@k1412/dsh-hub-connector'

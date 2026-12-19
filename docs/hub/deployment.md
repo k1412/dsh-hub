@@ -101,7 +101,7 @@ The VPS reverse proxy reaches the NAS Hub through a Tailscale or WireGuard addre
 
 ## 3. Start the Hub
 
-Copy [`deploy/hub/compose.yaml`](../../deploy/hub/compose.yaml) and [`.env.example`](../../deploy/hub/.env.example) into a deployment directory, rename `.env.example` to `.env`, and fill every required value. Generate the origin secret independently from all Cloudflare credentials.
+Copy `deploy/hub/compose.yaml` and `deploy/hub/.env.example` (from the v1 control-plane layout) into a deployment directory, rename `.env.example` to `.env`, and fill every required value. Generate the origin secret independently from all Cloudflare credentials.
 
 ```sh
 chmod 600 .env

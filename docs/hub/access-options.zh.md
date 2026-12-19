@@ -24,9 +24,9 @@
 
 | 脚本 | 在哪台机器运行 | 做什么 |
 |---|---|---|
-| [`enroll-client.sh`](../../deploy/tailcat/enroll-client.sh) | 操作员电脑 | 生成并保存客户端密钥，打印可交给 Hub 管理者的公钥 |
-| [`serve-hub.sh`](../../deploy/tailcat/serve-hub.sh) | Hub 所在主机 | 把一个本地 TCP 端口交给 Tailcat，只允许配置的客户端公钥 |
-| [`connect-hub.sh`](../../deploy/tailcat/connect-hub.sh) | 操作员电脑 | 使用保存的客户端密钥，把远端端口转发到本机 `127.0.0.1` |
+| `deploy/tailcat/enroll-client.sh` | 操作员电脑 | 生成并保存客户端密钥，打印可交给 Hub 管理者的公钥 |
+| `deploy/tailcat/serve-hub.sh` | Hub 所在主机 | 把一个本地 TCP 端口交给 Tailcat，只允许配置的客户端公钥 |
+| `deploy/tailcat/connect-hub.sh` | 操作员电脑 | 使用保存的客户端密钥，把远端端口转发到本机 `127.0.0.1` |
 
 Hub 放在 Docker 中也可以使用：让容器端口只发布到 NAS 宿主机的回环地址，再在宿主机运行 Tailcat。容器不需要安装 VPN 客户端、访问 TUN 设备或获得额外权限。节点仍通过原有 Node Agent 连接 Hub。
 

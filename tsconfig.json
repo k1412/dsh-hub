@@ -1,16 +1,22 @@
 {
-  "extends": "./tsconfig.base.json",
-  "files": [],
-  "references": [
-    { "path": "./packages/hub/hub-protocol" },
-    { "path": "./packages/hub/hub-capabilities" },
-    { "path": "./packages/hub/hub-transport" },
-    { "path": "./packages/hub/hub-storage" },
-    { "path": "./packages/hub/hub-node-ipc" },
-    { "path": "./packages/hub/hub-node-agent" },
-    { "path": "./packages/hub/hub-connector" },
-    { "path": "./packages/hub/hub-client-ui" },
-    { "path": "./packages/hub/hub-server" },
-    { "path": "./apps/hub-web" }
-  ]
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2024"],
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
 }

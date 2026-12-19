@@ -222,7 +222,7 @@ Initial installation and repeat-install smoke tests activated through HMR in the
 
 ### Performance: keep the topologies separate
 
-The checked-in [local overlay report](../../deploy/gateway/reports/network-local-2026-10-03.json) uses two isolated identities on **one physical host**. Each mode completed **90/90** exchanges without failures: 40 workload requests per node at concurrency 4, two initial handshakes, six node reconnect checks and one Hub-restart cycle with two client checks. Payloads were 16 KiB. Both modes passed 6/6 reconnects and 1/1 Hub restart; preserved state refers to the probe server.
+The checked-in local overlay report (`deploy/gateway/reports/network-local-2026-10-03.json` in the v2 gateway layout) uses two isolated identities on **one physical host**. Each mode completed **90/90** exchanges without failures: 40 workload requests per node at concurrency 4, two initial handshakes, six node reconnect checks and one Hub-restart cycle with two client checks. Payloads were 16 KiB. Both modes passed 6/6 reconnects and 1/1 Hub restart; preserved state refers to the probe server.
 
 | Local overlay | Overall HTTP p50 / p95 | Steady HTTP p50 / p95 | Recovery p50 / p95 |
 | --- | --- | --- | --- |
