@@ -400,4 +400,139 @@ nodes:
     expect(portalRes.status).toBe(200)
     expect(portalRes.body).toContain('No nodes configured')
   })
+
+  it('bridges apex Cloudflare Access JWT to second-level node subdomains via single-use ticket and host-only cookie', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-hub-ticket-test-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const nodesPath = join(dir, 'nodes.yaml')
+
+    let lastUpstreamUrl = ''
+    let lastUpstreamCookie: string | undefined
+    const homeUpstream = await startUpstreamNode((req, res) => {
+      lastUpstreamUrl = req.url ?? ''
+      lastUpstreamCookie = req.headers.cookie
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('DSH Native UI')
+    })
+
+    await writeFile(
+      nodesPath,
+      `
+nodes:
+  - id: home
+    name: Home Workstation
+    upstream: ${homeUpstream.url.origin}
+  - id: nas
+    name: NAS
+    upstream: ${homeUpstream.url.origin}
+`,
+    )
+
+    const { url: hubUrl } = await createTestHub({ nodesConfigPath: nodesPath })
+    const jwt = await makeJwt('operator@example.com')
+
+    // 1. Direct browser HTML navigation to home.hub.example.com/?token=abc without CF JWT redirects to apex /_hub/open/home
+    const step1 = await sendHubHttp(hubUrl, '/?token=abc', {
+      host: 'home.hub.example.com',
+      headers: {
+        'x-dsh-origin-secret': originSecret,
+        accept: 'text/html,application/xhtml+xml',
+      },
+    })
+    expect(step1.status).toBe(302)
+    expect(step1.headers.location).toBe('https://hub.example.com/_hub/open/home?next=%2F%3Ftoken%3Dabc')
+
+    // 2. Apex /_hub/open/home (behind Cloudflare Access JWT) mints single-use ticket and redirects back to node /_hub/ticket
+    const step2 = await sendHubHttp(hubUrl, '/_hub/open/home?next=%2F%3Ftoken%3Dabc', {
+      host: 'hub.example.com',
+      headers: {
+        'x-dsh-origin-secret': originSecret,
+        'cf-access-jwt-assertion': jwt,
+        accept: 'text/html',
+      },
+    })
+    expect(step2.status).toBe(302)
+    const ticketLocation = new URL(step2.headers.location!)
+    expect(ticketLocation.origin).toBe('https://home.hub.example.com')
+    expect(ticketLocation.pathname).toBe('/_hub/ticket')
+    expect(ticketLocation.searchParams.get('next')).toBe('/?token=abc')
+
+    // 3. Node /_hub/ticket exchanges single-use ticket for __Host-dsh_hub_session cookie and redirects to /?token=abc
+    const ticketPath = `${ticketLocation.pathname}${ticketLocation.search}`
+    const step3 = await sendHubHttp(hubUrl, ticketPath, {
+      host: 'home.hub.example.com',
+      headers: {
+        'x-dsh-origin-secret': originSecret,
+        accept: 'text/html',
+      },
+    })
+    expect(step3.status).toBe(302)
+    expect(step3.headers.location).toBe('/?token=abc')
+    const setCookieHeader = step3.headers['set-cookie']
+    const rawSetCookie = Array.isArray(setCookieHeader) ? setCookieHeader[0]! : String(setCookieHeader ?? '')
+    expect(rawSetCookie).toContain('__Host-dsh_hub_session=')
+    expect(rawSetCookie).toContain('HttpOnly')
+    expect(rawSetCookie).toContain('Secure')
+    const cookiePair = rawSetCookie.split(';')[0]!
+
+    // Replaying the same ticket fails with 403
+    const replay = await sendHubHttp(hubUrl, ticketPath, {
+      host: 'home.hub.example.com',
+      headers: { 'x-dsh-origin-secret': originSecret },
+    })
+    expect(replay.status).toBe(403)
+
+    // 4. Subsequent GET/POST and WebSocket upgrade on home.hub.example.com succeed using cookie (no CF JWT),
+    //    and Hub strips __Host-dsh_hub_session before forwarding to upstream DSH
+    const step4 = await sendHubHttp(hubUrl, '/?token=abc', {
+      host: 'home.hub.example.com',
+      headers: {
+        'x-dsh-origin-secret': originSecret,
+        cookie: `${cookiePair}; dsh_auth=keep-me`,
+      },
+    })
+    expect(step4.status).toBe(200)
+    expect(step4.body).toBe('DSH Native UI')
+    expect(lastUpstreamUrl).toBe('/?token=abc')
+    expect(lastUpstreamCookie).toBe('dsh_auth=keep-me')
+
+    // Cookie scoped to 'home' is rejected on 'nas.hub.example.com'
+    const crossNode = await sendHubHttp(hubUrl, '/api/ping', {
+      host: 'nas.hub.example.com',
+      headers: {
+        'x-dsh-origin-secret': originSecret,
+        cookie: cookiePair,
+      },
+    })
+    expect(crossNode.status).toBe(401)
+
+    // POST with mismatched Origin is rejected with 403
+    const badOriginPost = await sendHubHttp(hubUrl, '/api/rpc', {
+      method: 'POST',
+      host: 'home.hub.example.com',
+      headers: {
+        'x-dsh-origin-secret': originSecret,
+        cookie: cookiePair,
+        origin: 'https://evil.example.com',
+      },
+    })
+    expect(badOriginPost.status).toBe(403)
+
+    // WebSocket upgrade succeeds with cookie + matching Origin
+    const wsCookie = new WebSocket(`ws://127.0.0.1:${hubUrl.port}/api/remote.mux`, {
+      headers: {
+        host: 'home.hub.example.com',
+        origin: 'https://home.hub.example.com',
+        'x-dsh-origin-secret': originSecret,
+        cookie: cookiePair,
+      },
+    })
+    const wsMsg = await new Promise<string>((resolve, reject) => {
+      wsCookie.on('error', reject)
+      wsCookie.on('open', () => wsCookie.send('cookie-mux'))
+      wsCookie.on('message', d => resolve(d.toString()))
+    })
+    expect(wsMsg).toBe('ws:cookie-mux')
+    wsCookie.close()
+  })
 })

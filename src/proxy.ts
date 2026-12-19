@@ -3,6 +3,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import type { Duplex } from 'node:stream'
+import { stripHubSessionCookies } from './auth.ts'
 import type { NodeConfig } from './config.ts'
 import {
   prefersHtmlResponse,
@@ -101,6 +102,13 @@ export function buildUpstreamHttpHeaders(
     if (shouldStripPerimeterHeader(lower, options.originSecretHeader)) continue
     if (STATIC_HOP_BY_HOP_HEADERS.has(lower) || connectionTokens.has(lower)) continue
     if (lower === 'host') continue
+    if (lower === 'cookie') {
+      const cleanedCookie = stripHubSessionCookies(value)
+      if (cleanedCookie !== undefined) {
+        out.cookie = cleanedCookie
+      }
+      continue
+    }
     out[lower] = value
   }
 
@@ -134,6 +142,13 @@ export function buildUpstreamUpgradeHeaders(
     if (lower === 'host' || lower === 'connection' || lower === 'upgrade') continue
     if (STATIC_HOP_BY_HOP_HEADERS.has(lower) && !lower.startsWith('sec-websocket-')) continue
     if (connectionTokens.has(lower) && lower !== 'upgrade' && !lower.startsWith('sec-websocket-')) {
+      continue
+    }
+    if (lower === 'cookie') {
+      const cleanedCookie = stripHubSessionCookies(value)
+      if (cleanedCookie !== undefined) {
+        out.cookie = cleanedCookie
+      }
       continue
     }
     out[lower] = value

@@ -8,6 +8,7 @@ import {
   CloudflareAccessVerifier,
   HubAuthError,
   HubOriginGuard,
+  NodeSessionBroker,
   type HubHumanPrincipal,
 } from './auth.ts'
 import type { HubRuntimeConfig, LoadedHubConfig, NodeRegistry } from './config.ts'
@@ -128,6 +129,50 @@ function parseRequestUrl(rawUrl: string | undefined): URL {
   }
 }
 
+const NODE_SUBDOMAIN_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const HUB_OPEN_ROUTE_PATTERN = /^\/_hub\/open\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)$/
+
+export function sanitizeRelativeNextPath(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined || raw.length === 0 || raw.length > 2_048) return '/'
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\') || raw.includes('\\')) {
+    return '/'
+  }
+  for (const ch of raw) {
+    const code = ch.charCodeAt(0)
+    if (code < 0x20 || code === 0x7f) return '/'
+  }
+  try {
+    const parsed = new URL(raw, 'http://hub.invalid')
+    if (parsed.origin !== 'http://hub.invalid') return '/'
+    if (parsed.pathname.startsWith('/_hub/')) return '/'
+    return `${parsed.pathname}${parsed.search}`
+  } catch {
+    return '/'
+  }
+}
+
+function hasAccessAssertionHeader(headers: http.IncomingHttpHeaders): boolean {
+  const raw = headers['cf-access-jwt-assertion']
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return value !== undefined && value.trim().length > 0
+}
+
+function sendRedirectResponse(
+  res: http.ServerResponse,
+  location: string,
+  setCookie?: string,
+): void {
+  if (res.headersSent) return
+  res.writeHead(302, {
+    location,
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    ...(setCookie !== undefined ? { 'set-cookie': setCookie } : {}),
+  })
+  res.end()
+}
+
 function writeRawUpgradeError(
   socket: Duplex,
   statusCode: 400 | 401 | 403 | 404,
@@ -162,6 +207,12 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     ?? (runtime.cloudflareAccess !== undefined
       ? new CloudflareAccessVerifier(runtime.cloudflareAccess)
       : undefined)
+
+  const sessionBroker = new NodeSessionBroker({
+    isHttps: runtime.publicUrl.protocol === 'https:',
+    secretSeed: runtime.originSecret,
+    now: options.now,
+  })
 
   const prober =
     options.prober
@@ -237,7 +288,133 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       return
     }
 
-    // 4. Cloudflare Access JWT verification on all other requests
+    // 4. Per-node subdomain routing (supports direct CF Access JWT OR stateless apex->node ticket/cookie handover)
+    if (normalizedHost.endsWith(`.${rootHost}`)) {
+      const candidateId = normalizedHost.slice(0, -(rootHost.length + 1))
+      if (NODE_SUBDOMAIN_ID_PATTERN.test(candidateId)) {
+        if (req.method === 'GET' && parsedUrl.pathname === '/_hub/ticket') {
+          const ticket = parsedUrl.searchParams.get('ticket') ?? ''
+          const ticketPrincipal = sessionBroker.consumeTicket(ticket, candidateId)
+          if (ticketPrincipal === undefined) {
+            if (prefersHtmlResponse(req, parsedUrl.pathname)) {
+              sendErrorHtmlResponse(
+                res,
+                403,
+                renderErrorPage({
+                  statusCode: 403,
+                  title: 'Open Link Expired',
+                  message: 'This node sign-in ticket has expired or was already used. Please open the node again from the Hub portal.',
+                  portalUrl: runtime.publicUrl.origin,
+                }),
+              )
+              return
+            }
+            sendJsonResponse(res, 403, { error: 'Invalid or expired node ticket', code: 'invalid_ticket' })
+            return
+          }
+
+          const node = await registry.findNode(candidateId)
+          if (node === undefined) {
+            if (prefersHtmlResponse(req, parsedUrl.pathname)) {
+              sendErrorHtmlResponse(
+                res,
+                404,
+                renderErrorPage({
+                  statusCode: 404,
+                  title: 'Unknown Node',
+                  message: `No node matching "${candidateId}" is configured on this Hub.`,
+                  portalUrl: runtime.publicUrl.origin,
+                }),
+              )
+              return
+            }
+            sendJsonResponse(res, 404, { error: 'Unknown node', code: 'unknown_node' })
+            return
+          }
+
+          const nextPath = sanitizeRelativeNextPath(parsedUrl.searchParams.get('next'))
+          sendRedirectResponse(res, nextPath, sessionBroker.issueSessionSetCookie(node.id, ticketPrincipal))
+          return
+        }
+
+        if (accessVerifier !== undefined) {
+          if (hasAccessAssertionHeader(req.headers)) {
+            try {
+              await accessVerifier.verifyHuman(req.headers)
+            } catch (error) {
+              const authCode = error instanceof HubAuthError ? error.code : 'invalid'
+              const statusCode: 401 | 403 = authCode === 'forbidden' ? 403 : 401
+              const title = statusCode === 403 ? 'Access Forbidden' : 'Authentication Required'
+              const message =
+                authCode === 'missing'
+                  ? 'Missing Cloudflare Access authentication assertion.'
+                  : authCode === 'invalid'
+                    ? 'Invalid or expired Cloudflare Access authentication assertion.'
+                    : 'Your account is not in the operator allowlist for this Hub.'
+              if (prefersHtmlResponse(req, parsedUrl.pathname)) {
+                sendErrorHtmlResponse(
+                  res,
+                  statusCode,
+                  renderErrorPage({
+                    statusCode,
+                    title,
+                    message,
+                    ...(statusCode === 403 ? { portalUrl: runtime.publicUrl.origin } : {}),
+                  }),
+                )
+                return
+              }
+              sendJsonResponse(res, statusCode, { error: message, code: authCode })
+              return
+            }
+          } else {
+            const cookiePrincipal = sessionBroker.verifySession(req.headers, candidateId)
+            if (cookiePrincipal !== undefined) {
+              const expectedOrigin = `${rootProtocol}//${normalizedHost}`
+              if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin !== expectedOrigin) {
+                sendJsonResponse(res, 403, { error: 'Origin mismatch', code: 'origin_mismatch' })
+                return
+              }
+            } else if (req.method === 'GET' && prefersHtmlResponse(req, parsedUrl.pathname)) {
+              const nextPath = sanitizeRelativeNextPath(`${parsedUrl.pathname}${parsedUrl.search}`)
+              const openLocation = `${runtime.publicUrl.origin}/_hub/open/${encodeURIComponent(candidateId)}${nextPath !== '/' ? `?next=${encodeURIComponent(nextPath)}` : ''}`
+              sendRedirectResponse(res, openLocation)
+              return
+            } else {
+              sendJsonResponse(res, 401, {
+                error: 'Missing Cloudflare Access authentication assertion.',
+                code: 'missing',
+              })
+              return
+            }
+          }
+        }
+
+        const node = await registry.findNode(candidateId)
+        if (node !== undefined) {
+          proxyHttpRequest(req, res, proxyContext, { node, normalizedHost })
+          return
+        }
+
+        if (prefersHtmlResponse(req, parsedUrl.pathname)) {
+          sendErrorHtmlResponse(
+            res,
+            404,
+            renderErrorPage({
+              statusCode: 404,
+              title: 'Unknown Node',
+              message: `No node matching "${candidateId}" is configured on this Hub.`,
+              portalUrl: runtime.publicUrl.origin,
+            }),
+          )
+          return
+        }
+        sendJsonResponse(res, 404, { error: 'Unknown node', code: 'unknown_node' })
+        return
+      }
+    }
+
+    // 5. Cloudflare Access JWT verification on apex Hub and all remaining hosts
     let principal: HubHumanPrincipal | undefined
     if (accessVerifier !== undefined) {
       try {
@@ -271,8 +448,41 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       }
     }
 
-    // 5. Root portal routing
+    // 6. Root portal routing
     if (normalizedHost === rootHost) {
+      const openMatch = req.method === 'GET' ? HUB_OPEN_ROUTE_PATTERN.exec(parsedUrl.pathname) : null
+      if (openMatch !== null) {
+        const targetNodeId = openMatch[1] as string
+        const node = await registry.findNode(targetNodeId)
+        if (node === undefined) {
+          if (prefersHtmlResponse(req, parsedUrl.pathname)) {
+            sendErrorHtmlResponse(
+              res,
+              404,
+              renderErrorPage({
+                statusCode: 404,
+                title: 'Unknown Node',
+                message: `No node matching "${targetNodeId}" is configured on this Hub.`,
+                portalUrl: runtime.publicUrl.origin,
+              }),
+            )
+            return
+          }
+          sendJsonResponse(res, 404, { error: 'Unknown node', code: 'unknown_node' })
+          return
+        }
+
+        const nextPath = sanitizeRelativeNextPath(parsedUrl.searchParams.get('next'))
+        if (principal === undefined) {
+          sendRedirectResponse(res, `${rootProtocol}//${node.id}.${rootHost}${nextPath}`)
+          return
+        }
+        const ticket = sessionBroker.issueTicket(node.id, principal)
+        const ticketUrl = `${rootProtocol}//${node.id}.${rootHost}/_hub/ticket?ticket=${encodeURIComponent(ticket)}${nextPath !== '/' ? `&next=${encodeURIComponent(nextPath)}` : ''}`
+        sendRedirectResponse(res, ticketUrl)
+        return
+      }
+
       if (req.method === 'GET' && parsedUrl.pathname === '/') {
         const nodes = await prober.probeAll()
         const html = renderPortalPage({
@@ -326,32 +536,6 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       return
     }
 
-    // 6. Per-node subdomain reverse proxy routing
-    if (normalizedHost.endsWith(`.${rootHost}`)) {
-      const candidateId = normalizedHost.slice(0, -(rootHost.length + 1))
-      const node = await registry.findNode(candidateId)
-      if (node !== undefined) {
-        proxyHttpRequest(req, res, proxyContext, { node, normalizedHost })
-        return
-      }
-
-      if (prefersHtmlResponse(req, parsedUrl.pathname)) {
-        sendErrorHtmlResponse(
-          res,
-          404,
-          renderErrorPage({
-            statusCode: 404,
-            title: 'Unknown Node',
-            message: `No node matching "${candidateId}" is configured on this Hub.`,
-            portalUrl: runtime.publicUrl.origin,
-          }),
-        )
-        return
-      }
-      sendJsonResponse(res, 404, { error: 'Unknown node', code: 'unknown_node' })
-      return
-    }
-
     // 7. Unrecognized host
     if (prefersHtmlResponse(req, parsedUrl.pathname)) {
       sendErrorHtmlResponse(
@@ -387,29 +571,49 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       return
     }
 
-    // 3. Cloudflare Access verification
+    // 3. Route only valid node subdomains for WebSocket upgrade
+    if (!normalizedHost.endsWith(`.${rootHost}`)) {
+      writeRawUpgradeError(clientSocket, 404, 'Not Found', 'Unknown node or upgrade target')
+      return
+    }
+    const candidateId = normalizedHost.slice(0, -(rootHost.length + 1))
+    if (!NODE_SUBDOMAIN_ID_PATTERN.test(candidateId)) {
+      writeRawUpgradeError(clientSocket, 404, 'Not Found', 'Unknown node or upgrade target')
+      return
+    }
+
+    // 4. Cloudflare Access JWT or host-only node session cookie verification
     if (accessVerifier !== undefined) {
-      try {
-        await accessVerifier.verifyHuman(req.headers)
-      } catch (error) {
-        const authCode = error instanceof HubAuthError ? error.code : 'invalid'
-        if (authCode === 'forbidden') {
-          writeRawUpgradeError(clientSocket, 403, 'Forbidden', 'Access forbidden')
-        } else {
-          writeRawUpgradeError(clientSocket, 401, 'Unauthorized', 'Authentication required')
+      if (hasAccessAssertionHeader(req.headers)) {
+        try {
+          await accessVerifier.verifyHuman(req.headers)
+        } catch (error) {
+          const authCode = error instanceof HubAuthError ? error.code : 'invalid'
+          if (authCode === 'forbidden') {
+            writeRawUpgradeError(clientSocket, 403, 'Forbidden', 'Access forbidden')
+          } else {
+            writeRawUpgradeError(clientSocket, 401, 'Unauthorized', 'Authentication required')
+          }
+          return
         }
-        return
+      } else {
+        const cookiePrincipal = sessionBroker.verifySession(req.headers, candidateId)
+        if (cookiePrincipal === undefined) {
+          writeRawUpgradeError(clientSocket, 401, 'Unauthorized', 'Authentication required')
+          return
+        }
+        const expectedOrigin = `${rootProtocol}//${normalizedHost}`
+        if (req.headers.origin !== expectedOrigin) {
+          writeRawUpgradeError(clientSocket, 403, 'Forbidden', 'Origin mismatch')
+          return
+        }
       }
     }
 
-    // 4. Route only valid node subdomains for WebSocket upgrade
-    if (normalizedHost.endsWith(`.${rootHost}`)) {
-      const candidateId = normalizedHost.slice(0, -(rootHost.length + 1))
-      const node = await registry.findNode(candidateId)
-      if (node !== undefined) {
-        proxyWebSocketUpgrade(req, clientSocket, head, proxyContext, { node, normalizedHost })
-        return
-      }
+    const node = await registry.findNode(candidateId)
+    if (node !== undefined) {
+      proxyWebSocketUpgrade(req, clientSocket, head, proxyContext, { node, normalizedHost })
+      return
     }
 
     writeRawUpgradeError(clientSocket, 404, 'Not Found', 'Unknown node or upgrade target')
